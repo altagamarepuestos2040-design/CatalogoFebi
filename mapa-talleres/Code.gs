@@ -130,10 +130,11 @@ function doGet(e) {
     var nombreParam = e.parameter.nombre || '';
     var direccionParam = e.parameter.direccion || '';
     var estadoParam = e.parameter.estado || '';
+    var notaParam = String(e.parameter.nota || '').substring(0, 300);
     if (!nombreParam || !direccionParam || !estadoParam) {
       return responderJSON({ ok: false, error: 'Faltan parámetros (nombre, direccion, estado).' });
     }
-    return responderJSON(actualizarEstadoContacto(nombreParam, direccionParam, estadoParam));
+    return responderJSON(actualizarEstadoContacto(nombreParam, direccionParam, estadoParam, notaParam));
   }
 
   return responderJSON(obtenerDatos());
@@ -338,7 +339,12 @@ function claveDuplicado(nombre, direccion) {
  * deduplicar) y le actualiza estado_contacto, dejando fecha_ultimo_contacto
  * en la fecha de hoy. Pensado para llamarse desde el popup del mapa.
  */
-function actualizarEstadoContacto(nombre, direccion, nuevoEstado) {
+var ESTADOS_VALIDOS = ['Sin contactar', 'Contactado', 'Interesado', 'Cotizado', 'Cliente', 'No le interesa'];
+
+function actualizarEstadoContacto(nombre, direccion, nuevoEstado, nota) {
+  if (ESTADOS_VALIDOS.indexOf(nuevoEstado) === -1) {
+    return { ok: false, error: 'Estado no válido: ' + nuevoEstado };
+  }
   var hoja = obtenerHoja();
   var valores = hoja.getDataRange().getValues();
   var encabezados = valores[0].map(function (h) {
@@ -349,6 +355,7 @@ function actualizarEstadoContacto(nombre, direccion, nuevoEstado) {
   var idxDireccion = encabezados.indexOf('direccion');
   var idxEstado = encabezados.indexOf('estado_contacto');
   var idxFecha = encabezados.indexOf('fecha_ultimo_contacto');
+  var idxNotas = encabezados.indexOf('notas');
 
   if (idxNombre === -1 || idxDireccion === -1 || idxEstado === -1) {
     return { ok: false, error: 'A la hoja le faltan columnas nombre/direccion/estado_contacto.' };
@@ -359,10 +366,17 @@ function actualizarEstadoContacto(nombre, direccion, nuevoEstado) {
   for (var i = 1; i < valores.length; i++) {
     var fila = valores[i];
     if (claveDuplicado(fila[idxNombre], fila[idxDireccion]) === claveBuscada) {
+      var hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
       hoja.getRange(i + 1, idxEstado + 1).setValue(nuevoEstado);
       if (idxFecha !== -1) {
-        var hoy = Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd');
         hoja.getRange(i + 1, idxFecha + 1).setValue(hoy);
+      }
+      // La nota se suma arriba de las anteriores, con fecha y estado, para tener el historial.
+      // Empieza con apóstrofo para que Sheets nunca la interprete como fórmula.
+      if (nota && idxNotas !== -1) {
+        var anteriores = String(fila[idxNotas] || '');
+        var nueva = '[' + hoy + ' · ' + nuevoEstado + '] ' + nota;
+        hoja.getRange(i + 1, idxNotas + 1).setValue("'" + nueva + (anteriores ? ' | ' + anteriores : ''));
       }
       return { ok: true, nombre: nombre, estado: nuevoEstado };
     }
@@ -389,6 +403,16 @@ function normalizarTelefonoWhatsApp(telefono) {
   }
   digitos = digitos.replace(/^0/, '');  // 0 de larga distancia nacional
   digitos = digitos.replace(/^15/, ''); // 15 de celular (formato local, no hace falta en wa.me)
+
+  // Formato "área + 15 + número" (ej. 011 15 3456-7890): sacar ese 15.
+  if (digitos.length === 12) {
+    for (var k = 2; k <= 4; k++) {
+      if (digitos.substr(k, 2) === '15') {
+        digitos = digitos.slice(0, k) + digitos.slice(k + 2);
+        break;
+      }
+    }
+  }
 
   if (digitos.indexOf('9') !== 0) {
     digitos = '9' + digitos;

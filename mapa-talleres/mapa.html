@@ -198,6 +198,45 @@
     cursor: pointer;
   }
 
+  .popup-lugar .acciones {
+    display: flex;
+    gap: 6px;
+    margin-top: 8px;
+  }
+
+  .popup-lugar .acciones a {
+    padding: 4px 10px;
+    border-radius: 5px;
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    text-decoration: none;
+  }
+
+  .popup-lugar .btn-wa { background: #1b8a4b; }
+  .popup-lugar .btn-llegar { background: #546e7a; }
+
+  .popup-lugar .aviso-seguimiento {
+    color: #c62828;
+    font-weight: 700;
+    font-size: 12px;
+    margin-bottom: 4px;
+  }
+
+  .popup-lugar .nota-nueva {
+    width: 100%;
+    padding: 4px 6px;
+    border-radius: 5px;
+    border: 1px solid var(--borde);
+    font-size: 12px;
+  }
+
+  .contador-vencido {
+    background: #fdecea;
+    color: #c62828;
+    font-weight: 600;
+  }
+
   .popup-lugar .estado-guardado {
     font-size: 11px;
     color: #555;
@@ -239,8 +278,15 @@
       <option value="todos">Todos</option>
       <option value="sin_contactar">Sin contactar</option>
       <option value="contactado">Contactado</option>
+      <option value="interesado">Interesado</option>
+      <option value="cotizado">Cotizado</option>
       <option value="cliente">Cliente</option>
+      <option value="no_interesado">No le interesa</option>
     </select>
+  </div>
+
+  <div class="filtro-grupo">
+    <label><input type="checkbox" id="filtro-seguimiento"> Solo seguimientos vencidos</label>
   </div>
 
   <div id="contadores"></div>
@@ -265,26 +311,92 @@
   // Colores según estado_contacto. Las claves están normalizadas
   // (minúsculas, espacios reemplazados por "_") para tolerar variaciones
   // como "Sin Contactar", "sin contactar", etc.
+  // Orden del embudo: de "sin contactar" a "cliente", más "no le interesa".
+  var ESTADOS = ['sin_contactar', 'contactado', 'interesado', 'cotizado', 'cliente', 'no_interesado'];
+
   var COLOR_POR_ESTADO = {
     sin_contactar: '#9e9e9e', // gris
     contactado: '#fbc02d',    // amarillo
-    cliente: '#43a047'        // verde
+    interesado: '#fb8c00',    // naranja
+    cotizado: '#1e88e5',      // azul
+    cliente: '#43a047',       // verde
+    no_interesado: '#e53935'  // rojo
   };
-  var COLOR_DEFECTO = '#1565c0'; // azul, para estados no reconocidos
+  var COLOR_DEFECTO = '#8e24aa'; // violeta, para estados no reconocidos
 
   var ETIQUETA_POR_ESTADO = {
     sin_contactar: 'Sin contactar',
     contactado: 'Contactado',
-    cliente: 'Cliente'
+    interesado: 'Interesado',
+    cotizado: 'Cotizado',
+    cliente: 'Cliente',
+    no_interesado: 'No le interesa'
   };
+
+  // Días sin novedades para marcar un seguimiento como vencido.
+  // No aplica a "sin contactar", "cliente" ni "no le interesa".
+  var DIAS_PARA_SEGUIMIENTO = 7;
+  var ESTADOS_CON_SEGUIMIENTO = ['contactado', 'interesado', 'cotizado'];
+
+  // Mensaje que se precarga al abrir WhatsApp desde el mapa.
+  // {nombre} se reemplaza por el nombre del lugar. Se puede editar antes de mandarlo.
+  var MENSAJE_WHATSAPP = 'Hola {nombre}, ¿cómo estás? Te escribo de Alta Gama Repuestos, ' +
+    'distribuidores de Febi, Bogap, Textar y KS. Tenemos un catálogo online con precios ' +
+    'mayoristas y stock real. ¿Te puedo dar un usuario para que lo pruebes sin compromiso?';
 
   function normalizarEstado(estado) {
     if (!estado) return 'sin_contactar';
-    return String(estado)
+    var e = String(estado)
       .trim()
       .toLowerCase()
       .normalize('NFD').replace(/[̀-ͯ]/g, '') // sacar acentos
       .replace(/\s+/g, '_');
+    if (e === 'no_le_interesa' || e === 'no_interesa') return 'no_interesado';
+    return e;
+  }
+
+  // Convierte el teléfono al formato de wa.me (54 9 + área + número).
+  // Misma heurística que normalizarTelefonoWhatsApp en Code.gs: asume celular,
+  // así que con un fijo el link puede no abrir un chat.
+  function telefonoParaWhatsApp(telefono) {
+    var digitos = String(telefono || '').replace(/\D/g, '');
+    if (!digitos) return '';
+    if (digitos.indexOf('54') === 0) digitos = digitos.substring(2);
+    digitos = digitos.replace(/^0/, '').replace(/^15/, '');
+    // Formato local "área + 15 + número" (ej. 011 15 3456-7890): sacar ese 15.
+    if (digitos.length === 12) {
+      for (var k = 2; k <= 4; k++) {
+        if (digitos.substr(k, 2) === '15') { digitos = digitos.slice(0, k) + digitos.slice(k + 2); break; }
+      }
+    }
+    if (digitos.indexOf('9') !== 0) digitos = '9' + digitos;
+    return '54' + digitos;
+  }
+
+  // La fecha llega como "2026-12-04" o como fecha ISO completa. Devuelve un Date local o null.
+  function leerFecha(valor) {
+    if (!valor) return null;
+    var texto = String(valor);
+    var m = texto.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m && texto.length === 10) return new Date(+m[1], +m[2] - 1, +m[3]);
+    var d = new Date(texto);
+    return isNaN(d.getTime()) ? null : d;
+  }
+
+  function diasDesde(valor) {
+    var fecha = leerFecha(valor);
+    if (!fecha) return null;
+    var hoy = new Date();
+    hoy.setHours(0, 0, 0, 0);
+    var dia = new Date(fecha.getFullYear(), fecha.getMonth(), fecha.getDate());
+    return Math.round((hoy - dia) / 86400000);
+  }
+
+  function seguimientoVencido(lugar) {
+    var estado = normalizarEstado(lugar.estado_contacto);
+    if (ESTADOS_CON_SEGUIMIENTO.indexOf(estado) === -1) return false;
+    var dias = diasDesde(lugar.fecha_ultimo_contacto);
+    return dias === null || dias >= DIAS_PARA_SEGUIMIENTO;
   }
 
   function normalizarZona(zona) {
@@ -321,10 +433,12 @@
     var estadoNorm = normalizarEstado(lugar.estado_contacto);
     var color = COLOR_POR_ESTADO[estadoNorm] || COLOR_DEFECTO;
 
+    var vencido = seguimientoVencido(lugar);
+
     var marcador = L.circleMarker([lugar.latitud, lugar.longitud], {
-      radius: 8,
-      weight: 2,
-      color: '#fff',
+      radius: vencido ? 10 : 8,
+      weight: vencido ? 3 : 2,
+      color: vencido ? '#c62828' : '#fff', // borde rojo = seguimiento vencido
       fillColor: color,
       fillOpacity: 0.9
     });
@@ -334,19 +448,37 @@
     var idPopup = contadorPopup++;
     lugaresPorPopupId[idPopup] = lugar;
 
+    var opcionesEstado = ESTADOS.map(function (clave) {
+      return '<option value="' + ETIQUETA_POR_ESTADO[clave] + '"' + (estadoNorm === clave ? ' selected' : '') + '>'
+        + ETIQUETA_POR_ESTADO[clave] + '</option>';
+    }).join('');
+
+    var dias = diasDesde(lugar.fecha_ultimo_contacto);
+    var textoUltimoContacto = dias === null ? '' :
+      '🗓️ Último contacto: ' + (dias === 0 ? 'hoy' : dias === 1 ? 'ayer' : 'hace ' + dias + ' días') + '<br>';
+
+    var numeroWa = telefonoParaWhatsApp(lugar.telefono);
+    var linkWa = numeroWa
+      ? 'https://wa.me/' + numeroWa + '?text=' + encodeURIComponent(MENSAJE_WHATSAPP.replace('{nombre}', lugar.nombre || ''))
+      : '';
+    var linkComoLlegar = 'https://www.google.com/maps/dir/?api=1&destination=' + lugar.latitud + ',' + lugar.longitud;
+
     var html = '<div class="popup-lugar">'
       + '<h3>' + escaparHtml(lugar.nombre || 'Sin nombre') + '</h3>'
       + '<span class="badge" style="background:' + color + '">' + escaparHtml(etiquetaEstado) + '</span><br>'
+      + (vencido ? '<div class="aviso-seguimiento">⏰ Seguimiento vencido</div>' : '')
       + (lugar.telefono ? '📞 ' + escaparHtml(lugar.telefono) + '<br>' : '')
       + (lugar.zona ? '📍 ' + escaparHtml(normalizarZona(lugar.zona)) + (lugar.provincia ? ' — ' + escaparHtml(lugar.provincia) : '') + '<br>' : '')
       + (lugar.direccion ? escaparHtml(lugar.direccion) + '<br>' : '')
+      + textoUltimoContacto
       + (lugar.notas ? '<div class="notas">' + linkificarTexto(lugar.notas) + '</div>' : '')
+      + '<div class="acciones">'
+      + (linkWa ? '<a class="btn-wa" href="' + linkWa + '" target="_blank" rel="noopener">WhatsApp</a>' : '')
+      + '<a class="btn-llegar" href="' + linkComoLlegar + '" target="_blank" rel="noopener">Cómo llegar</a>'
+      + '</div>'
       + '<div class="cambiar-estado">'
-      + '<select id="estado-select-' + idPopup + '">'
-      + '<option value="Sin contactar"' + (estadoNorm === 'sin_contactar' ? ' selected' : '') + '>Sin contactar</option>'
-      + '<option value="Contactado"' + (estadoNorm === 'contactado' ? ' selected' : '') + '>Contactado</option>'
-      + '<option value="Cliente"' + (estadoNorm === 'cliente' ? ' selected' : '') + '>Cliente</option>'
-      + '</select>'
+      + '<select id="estado-select-' + idPopup + '">' + opcionesEstado + '</select>'
+      + '<input type="text" id="nota-' + idPopup + '" class="nota-nueva" maxlength="300" placeholder="Nota (opcional): qué te dijeron, qué pidió">'
       + '<button onclick="guardarEstado(' + idPopup + ')">Guardar</button>'
       + '<div id="estado-guardado-' + idPopup + '" class="estado-guardado"></div>'
       + '</div>'
@@ -378,6 +510,8 @@
     var select = document.getElementById('estado-select-' + idPopup);
     var estadoDiv = document.getElementById('estado-guardado-' + idPopup);
     var nuevoEstado = select.value;
+    var campoNota = document.getElementById('nota-' + idPopup);
+    var nota = campoNota ? campoNota.value.trim() : '';
 
     estadoDiv.textContent = 'Guardando...';
 
@@ -385,6 +519,7 @@
       + '&nombre=' + encodeURIComponent(lugar.nombre)
       + '&direccion=' + encodeURIComponent(lugar.direccion)
       + '&estado=' + encodeURIComponent(nuevoEstado)
+      + (nota ? '&nota=' + encodeURIComponent(nota) : '')
       + '&t=' + Date.now();
 
     fetch(url, { cache: 'no-store' })
@@ -402,13 +537,15 @@
   function aplicarFiltros() {
     var zonaSeleccionada = document.getElementById('filtro-zona').value;
     var estadoSeleccionado = document.getElementById('filtro-estado').value;
+    var soloVencidos = document.getElementById('filtro-seguimiento').checked;
 
     capaMarcadores.clearLayers();
 
     var visibles = todosLosLugares.filter(function (lugar) {
       var pasaZona = zonaSeleccionada === 'todas' || normalizarZona(lugar.zona) === zonaSeleccionada;
       var pasaEstado = estadoSeleccionado === 'todos' || normalizarEstado(lugar.estado_contacto) === estadoSeleccionado;
-      return pasaZona && pasaEstado;
+      var pasaSeguimiento = !soloVencidos || seguimientoVencido(lugar);
+      return pasaZona && pasaEstado && pasaSeguimiento;
     });
 
     visibles.forEach(function (lugar) {
@@ -421,7 +558,9 @@
   }
 
   function actualizarContadores(lugares) {
-    var conteos = { sin_contactar: 0, contactado: 0, cliente: 0, otros: 0 };
+    var conteos = { otros: 0 };
+    ESTADOS.forEach(function (clave) { conteos[clave] = 0; });
+    var vencidos = 0;
 
     lugares.forEach(function (lugar) {
       var estado = normalizarEstado(lugar.estado_contacto);
@@ -430,15 +569,18 @@
       } else {
         conteos.otros++;
       }
+      if (seguimientoVencido(lugar)) vencidos++;
     });
 
     var total = lugares.length;
     var contenedor = document.getElementById('contadores');
-    contenedor.innerHTML =
-      '<span class="contador"><span class="punto" style="background:' + COLOR_POR_ESTADO.sin_contactar + '"></span>Sin contactar: ' + conteos.sin_contactar + '</span>' +
-      '<span class="contador"><span class="punto" style="background:' + COLOR_POR_ESTADO.contactado + '"></span>Contactado: ' + conteos.contactado + '</span>' +
-      '<span class="contador"><span class="punto" style="background:' + COLOR_POR_ESTADO.cliente + '"></span>Cliente: ' + conteos.cliente + '</span>' +
-      '<span class="contador"><strong>Total: ' + total + '</strong></span>';
+    contenedor.innerHTML = ESTADOS.map(function (clave) {
+      return '<span class="contador"><span class="punto" style="background:' + COLOR_POR_ESTADO[clave] + '"></span>'
+        + ETIQUETA_POR_ESTADO[clave] + ': ' + conteos[clave] + '</span>';
+    }).join('')
+      + (conteos.otros ? '<span class="contador"><span class="punto" style="background:' + COLOR_DEFECTO + '"></span>Otros: ' + conteos.otros + '</span>' : '')
+      + '<span class="contador contador-vencido">⏰ Seguimientos vencidos: ' + vencidos + '</span>'
+      + '<span class="contador"><strong>Total: ' + total + '</strong></span>';
   }
 
   function cargarDatos() {
@@ -510,6 +652,7 @@
 
   document.getElementById('filtro-zona').addEventListener('change', aplicarFiltros);
   document.getElementById('filtro-estado').addEventListener('change', aplicarFiltros);
+  document.getElementById('filtro-seguimiento').addEventListener('change', aplicarFiltros);
   document.getElementById('btn-buscar-zona').addEventListener('click', buscarZona);
   document.getElementById('busqueda-zona').addEventListener('keydown', function (evento) {
     if (evento.key === 'Enter') buscarZona();
